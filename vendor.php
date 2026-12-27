@@ -6,202 +6,48 @@
 
 require_once 'config/config.php';
 require_once 'auth/auth.php';
-require_once 'includes/notifications.php';
+require_once 'includes/layout.php';
+require_once 'includes/vendors.php';
 
 // Check authentication and permissions
 requireLogin();
 requirePermission('manage_vendors');
 
-$db = new Database();
-$conn = $db->getConnection();
-
+$conn = db();
 $action = $_GET['action'] ?? 'list';
-$vendor_id = $_GET['id'] ?? null;
-$message = '';
-$error = '';
+$vendor_id = (int)($_GET['id'] ?? 0);
 
-// Unread notifications count for sidebar badge
-$notificationSystem = new NotificationSystem();
-$unread_notifications = $notificationSystem->getUnreadCount($_SESSION['user_id']);
-
-// Handle form submissions
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    if (!verifyCSRFToken($_POST['csrf_token'])) {
-        $error = 'Invalid request. Please try again.';
-    } else {
-        $action = $_POST['action'];
-        
-        try {
-            switch ($action) {
-                case 'create':
-                case 'update':
-                    $vendorData = [
-                        'name' => sanitizeInput($_POST['name']),
-                        'contact_person' => sanitizeInput($_POST['contact_person']),
-                        'email' => sanitizeInput($_POST['email']),
-                        'phone' => sanitizeInput($_POST['phone']),
-                        'address' => sanitizeInput($_POST['address']),
-                        'tax_id' => sanitizeInput($_POST['tax_id']),
-                        'payment_terms' => sanitizeInput($_POST['payment_terms']),
-                        'is_active' => isset($_POST['is_active']) ? 1 : 0,
-                        // Ratings (validated and bounded)
-                        'vendor_score' => isset($_POST['vendor_score']) && is_numeric($_POST['vendor_score'])
-                            ? max(0, min(10, (float)$_POST['vendor_score'])) : 0,
-                        'delivery_time_avg' => isset($_POST['delivery_time_avg']) && is_numeric($_POST['delivery_time_avg'])
-                            ? max(0, (int)$_POST['delivery_time_avg']) : 0,
-                        'defect_rate' => isset($_POST['defect_rate']) && is_numeric($_POST['defect_rate'])
-                            ? max(0, min(100, (float)$_POST['defect_rate'])) : 0,
-                        'on_time_percentage' => isset($_POST['on_time_percentage']) && is_numeric($_POST['on_time_percentage'])
-                            ? max(0, min(100, (float)$_POST['on_time_percentage'])) : 0,
-                    ];
-                    
-                    if ($action == 'create') {
-                        $sql = "INSERT INTO vendors (name, contact_person, email, phone, address, tax_id, payment_terms, is_active, vendor_score, delivery_time_avg, defect_rate, on_time_percentage) 
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-                        $stmt = $conn->prepare($sql);
-                        $stmt->execute([
-                            $vendorData['name'],
-                            $vendorData['contact_person'],
-                            $vendorData['email'],
-                            $vendorData['phone'],
-                            $vendorData['address'],
-                            $vendorData['tax_id'],
-                            $vendorData['payment_terms'],
-                            $vendorData['is_active'],
-                            $vendorData['vendor_score'],
-                            $vendorData['delivery_time_avg'],
-                            $vendorData['defect_rate'],
-                            $vendorData['on_time_percentage'],
-                        ]);
-                        $vendor_id = $db->lastInsertId();
-                        
-                        logAudit('create_vendor', 'vendors', $vendor_id, null, $vendorData);
-                        $message = 'Vendor created successfully!';
-                    } else {
-                        $update_id = $_POST['id'];
-                        $sql = "UPDATE vendors SET name = ?, contact_person = ?, email = ?, phone = ?, address = ?, tax_id = ?, payment_terms = ?, is_active = ?, vendor_score = ?, delivery_time_avg = ?, defect_rate = ?, on_time_percentage = ? WHERE id = ?";
-                        $stmt = $conn->prepare($sql);
-                        $vendorData['id'] = $update_id;
-                        $stmt->execute([
-                            $vendorData['name'],
-                            $vendorData['contact_person'],
-                            $vendorData['email'],
-                            $vendorData['phone'],
-                            $vendorData['address'],
-                            $vendorData['tax_id'],
-                            $vendorData['payment_terms'],
-                            $vendorData['is_active'],
-                            $vendorData['vendor_score'],
-                            $vendorData['delivery_time_avg'],
-                            $vendorData['defect_rate'],
-                            $vendorData['on_time_percentage'],
-                            $update_id,
-                        ]);
-                        
-                        logAudit('update_vendor', 'vendors', $update_id, null, $vendorData);
-                        $message = 'Vendor updated successfully!';
-                    }
-                    break;
-                    
-                case 'delete':
-                    $delete_id = $_POST['id'];
-                    $sql = "UPDATE vendors SET is_active = 0 WHERE id = ?";
-                    $stmt = $conn->prepare($sql);
-                    $stmt->execute([$delete_id]);
-                    
-                    logAudit('delete_vendor', 'vendors', $delete_id);
-                    $message = 'Vendor deleted successfully!';
-                    break;
-                    
-                // Contract management
-                case 'create_contract':
-                case 'update_contract':
-                    $contractData = [
-                        'vendor_id' => (int)$_POST['vendor_id'],
-                        'contract_number' => sanitizeInput($_POST['contract_number']),
-                        'contract_name' => sanitizeInput($_POST['contract_name']),
-                        'contract_type' => sanitizeInput($_POST['contract_type']),
-                        'start_date' => sanitizeInput($_POST['start_date']),
-                        'end_date' => sanitizeInput($_POST['end_date']),
-                        'total_value' => isset($_POST['total_value']) && is_numeric($_POST['total_value'])
-                            ? max(0, (float)$_POST['total_value']) : 0,
-                        'currency' => sanitizeInput($_POST['currency'] ?? 'ZMW'),
-                        'status' => sanitizeInput($_POST['status']),
-                        'terms_and_conditions' => sanitizeInput($_POST['terms_and_conditions'] ?? ''),
-                        'renewal_notification_days' => isset($_POST['renewal_notification_days']) && is_numeric($_POST['renewal_notification_days'])
-                            ? max(0, (int)$_POST['renewal_notification_days']) : 60,
-                    ];
-                    
-                    if ($action == 'create_contract') {
-                        $sql = "INSERT INTO vendor_contracts (vendor_id, contract_number, contract_name, contract_type, start_date, end_date, total_value, currency, status, terms_and_conditions, renewal_notification_days, created_by) 
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-                        $stmt = $conn->prepare($sql);
-                        $stmt->execute([
-                            $contractData['vendor_id'],
-                            $contractData['contract_number'],
-                            $contractData['contract_name'],
-                            $contractData['contract_type'],
-                            $contractData['start_date'],
-                            $contractData['end_date'],
-                            $contractData['total_value'],
-                            $contractData['currency'],
-                            $contractData['status'],
-                            $contractData['terms_and_conditions'],
-                            $contractData['renewal_notification_days'],
-                            $_SESSION['user_id']
-                        ]);
-                        $contract_id = $db->lastInsertId();
-                        
-                        logAudit('create_contract', 'vendor_contracts', $contract_id, null, $contractData);
-                        $message = 'Contract created successfully!';
-                        
-                        // Trigger contract renewal notification check
-                        $notificationSystem->checkContractRenewalNotifications();
-                    } else {
-                        $update_id = $_POST['contract_id'];
-                        $sql = "UPDATE vendor_contracts SET contract_number = ?, contract_name = ?, contract_type = ?, start_date = ?, end_date = ?, total_value = ?, currency = ?, status = ?, terms_and_conditions = ?, renewal_notification_days = ? WHERE id = ?";
-                        $stmt = $conn->prepare($sql);
-                        $stmt->execute([
-                            $contractData['contract_number'],
-                            $contractData['contract_name'],
-                            $contractData['contract_type'],
-                            $contractData['start_date'],
-                            $contractData['end_date'],
-                            $contractData['total_value'],
-                            $contractData['currency'],
-                            $contractData['status'],
-                            $contractData['terms_and_conditions'],
-                            $contractData['renewal_notification_days'],
-                            $update_id,
-                        ]);
-                        
-                        logAudit('update_contract', 'vendor_contracts', $update_id, null, $contractData);
-                        $message = 'Contract updated successfully!';
-                        
-                        // Trigger contract renewal notification check
-                        $notificationSystem->checkContractRenewalNotifications();
-                    }
-                    $action = 'view';
-                    $vendor_id = $contractData['vendor_id'];
-                    break;
-                    
-                case 'delete_contract':
-                    $delete_id = $_POST['contract_id'];
-                    $vendor_id = $_POST['vendor_id'];
-                    $sql = "DELETE FROM vendor_contracts WHERE id = ?";
-                    $stmt = $conn->prepare($sql);
-                    $stmt->execute([$delete_id]);
-                    
-                    logAudit('delete_contract', 'vendor_contracts', $delete_id);
-                    $message = 'Contract deleted successfully!';
-                    $action = 'view';
-                    break;
-            }
-        } catch (Exception $e) {
-            $error = 'Operation failed: ' . $e->getMessage();
-        }
+handlePost(function ($action) {
+    $id = (int)($_POST['id'] ?? 0);
+    $vendorId = (int)($_POST['vendor_id'] ?? 0);
+    $contractId = (int)($_POST['contract_id'] ?? 0);
+    switch ($action) {
+        case 'create':
+        case 'update':
+            $id = saveVendor($action === 'update' ? $id : 0, $_POST);
+            flash('success', 'Vendor saved.');
+            return "vendor.php?action=view&id=$id";
+        case 'delete':
+            dbUpdate('vendors', $id, ['is_active' => 0]);
+            logAudit('deactivate_vendor', 'vendors', $id);
+            flash('success', 'Vendor deactivated.');
+            return 'vendor.php';
+        case 'create_contract':
+        case 'update_contract':
+            saveContract($action === 'update_contract' ? $contractId : 0, $vendorId, $_POST);
+            flash('success', 'Contract saved.');
+            return "vendor.php?action=view&id=$vendorId";
+        case 'delete_contract':
+            transactional(function () use ($contractId) {
+                $old = lockRecord('vendor_contracts', $contractId);
+                dbQuery('DELETE FROM vendor_contracts WHERE id = ?', [$contractId]);
+                logAudit('delete_contract', 'vendor_contracts', $contractId, $old);
+            });
+            flash('success', 'Contract deleted.');
+            return "vendor.php?action=view&id=$vendorId";
     }
-}
+    throw new UserError('Unknown action.');
+});
 
 // Check for expiring contracts and display alert
 $expiring_contracts = [];
@@ -261,8 +107,8 @@ if ($vendor_id && ($action == 'edit' || $action == 'view')) {
 }
 
 // Get vendors list
-$search = $_GET['search'] ?? '';
-$page = max(1, $_GET['page'] ?? 1);
+$search = sanitizeInput($_GET['search'] ?? '');
+$page = currentPage();
 $offset = ($page - 1) * ITEMS_PER_PAGE;
 
 $whereClause = "WHERE 1=1";
@@ -286,142 +132,15 @@ $countStmt = $conn->prepare($countSql);
 $countStmt->execute($params);
 $totalVendors = $countStmt->fetchColumn();
 $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
-?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vendor Management - <?php echo APP_NAME; ?></title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
-    <style>
-        .sidebar {
-            background: #f8f9fa;
-            min-height: 100vh;
-            padding: 0;
-            position: sticky;
-            top: 0;
-            height: 100vh;
-            overflow-y: auto;
-        }
-        .sidebar .nav-link {
-            color: #495057;
-            padding: 0.75rem 1rem;
-            border-radius: 0.375rem;
-            margin: 0.25rem 0.5rem;
-        }
-        .sidebar .nav-link:hover, .sidebar .nav-link.active {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-        }
-        .main-content {
-            padding: 2rem;
-        }
-        .card {
-            border: none;
-            border-radius: 15px;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
-        }
-        .card-header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border-radius: 15px 15px 0 0 !important;
-        }
-        .btn-primary {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border: none;
-        }
-        .btn-primary:hover {
-            background: linear-gradient(135deg, #5a6fd8 0%, #6a4190 100%);
-        }
-    </style>
-</head>
-<body>
-    <div class="container-fluid">
-        <div class="row">
-            <!-- Sidebar -->
-            <div class="col-md-3 col-lg-2 sidebar">
-                <div class="p-3">
-                    <h5 class="text-primary fw-bold"><?php echo APP_NAME; ?></h5>
-                    <hr>
-                    <nav class="nav flex-column">
-                        <a class="nav-link" href="dashboard.php">
-                            <i class="bi bi-speedometer2 me-2"></i>Dashboard
-                        </a>
-                        <?php if (hasPermission('manage_vendors')): ?>
-                        <a class="nav-link active" href="vendor.php">
-                            <i class="bi bi-building me-2"></i>Vendors
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('create_requisition')): ?>
-                        <a class="nav-link" href="requisition.php">
-                            <i class="bi bi-file-earmark-text me-2"></i>Requisitions
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('approve_requisition')): ?>
-                        <a class="nav-link" href="approval.php">
-                            <i class="bi bi-check-circle me-2"></i>Approvals
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('create_po')): ?>
-                        <a class="nav-link" href="purchase_order.php">
-                            <i class="bi bi-receipt me-2"></i>Purchase Orders
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('view_inventory')): ?>
-                        <a class="nav-link" href="inventory.php">
-                            <i class="bi bi-boxes me-2"></i>Inventory
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('view_analytics')): ?>
-                        <a class="nav-link" href="analytics.php">
-                            <i class="bi bi-graph-up me-2"></i>Analytics
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('manage_users')): ?>
-                        <a class="nav-link" href="admin_dashboard.php">
-                            <i class="bi bi-shield-check me-2"></i>Admin Panel
-                        </a>
-                        <?php endif; ?>
-                        <a class="nav-link" href="notification_center.php">
-                            <i class="bi bi-bell me-2"></i>Notifications
-                            <?php if ($unread_notifications > 0): ?>
-                                <span class="badge bg-danger ms-2"><?php echo $unread_notifications; ?></span>
-                            <?php endif; ?>
-                        </a>
-                        <hr>
-                        <a class="nav-link" href="logout.php">
-                            <i class="bi bi-box-arrow-right me-2"></i>Logout
-                        </a>
-                    </nav>
-                </div>
-            </div>
 
-            <!-- Main Content -->
-            <div class="col-md-9 col-lg-10 main-content">
+pageHeader('Vendors');
+?>
                 <div class="d-flex justify-content-between align-items-center mb-4">
-                    <h2>Vendor Management</h2>
+                    <h2><?= $action === 'view' && $vendor ? e($vendor['name']) : 'Vendors' ?></h2>
                     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#vendorModal">
                         <i class="bi bi-plus-circle me-2"></i>Add Vendor
                     </button>
                 </div>
-
-                <?php if ($message): ?>
-                    <div class="alert alert-success alert-dismissible fade show" role="alert">
-                        <i class="bi bi-check-circle me-2"></i>
-                        <?php echo $message; ?>
-                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                    </div>
-                <?php endif; ?>
-
-                <?php if ($error): ?>
-                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                        <i class="bi bi-exclamation-triangle me-2"></i>
-                        <?php echo $error; ?>
-                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                    </div>
-                <?php endif; ?>
 
                 <!-- Expiring Contracts Alert -->
                 <?php if (!empty($expiring_contracts) && $action == 'list'): ?>
@@ -442,6 +161,7 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                     </div>
                 <?php endif; ?>
 
+                <?php if ($action !== 'view' || !$vendor): ?>
                 <!-- Search and Filter -->
                 <div class="card mb-4">
                     <div class="card-body">
@@ -530,7 +250,7 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                                                         <button class="btn btn-sm btn-outline-primary" onclick="editVendor(<?php echo htmlspecialchars(json_encode($v)); ?>)" title="Edit">
                                                             <i class="bi bi-pencil"></i>
                                                         </button>
-                                                        <button class="btn btn-sm btn-outline-danger" onclick="deleteVendor(<?php echo $v['id']; ?>, '<?php echo htmlspecialchars($v['name']); ?>')" title="Delete">
+                                                        <button class="btn btn-sm btn-outline-danger" onclick="deleteVendor(<?php echo $v['id']; ?>, <?php echo jsArg($v['name']); ?>)" title="Delete">
                                                             <i class="bi bi-trash"></i>
                                                         </button>
                                                     </div>
@@ -564,6 +284,8 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                 </div>
 
                 <!-- Vendor Details View (with Contracts) -->
+                <?php endif; ?>
+
                 <?php if ($action == 'view' && $vendor): ?>
                     <div class="card mt-4">
                         <div class="card-header d-flex justify-content-between align-items-center">
@@ -657,7 +379,7 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                                                                 <button class="btn btn-sm btn-outline-primary" onclick="editContract(<?php echo htmlspecialchars(json_encode($contract)); ?>)" title="Edit">
                                                                     <i class="bi bi-pencil"></i>
                                                                 </button>
-                                                                <button class="btn btn-sm btn-outline-danger" onclick="deleteContract(<?php echo $contract['id']; ?>, <?php echo $vendor['id']; ?>, '<?php echo htmlspecialchars($contract['contract_name']); ?>')" title="Delete">
+                                                                <button class="btn btn-sm btn-outline-danger" onclick="deleteContract(<?php echo $contract['id']; ?>, <?php echo $vendor['id']; ?>, <?php echo jsArg($contract['contract_name']); ?>)" title="Delete">
                                                                     <i class="bi bi-trash"></i>
                                                                 </button>
                                                             </div>
@@ -672,10 +394,6 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                         </div>
                     </div>
                 <?php endif; ?>
-            </div>
-        </div>
-    </div>
-
     <!-- Vendor Modal -->
     <div class="modal fade" id="vendorModal" tabindex="-1">
         <div class="modal-dialog modal-lg">
@@ -726,13 +444,12 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                                 <label for="payment_terms" class="form-label">Payment Terms</label>
                                 <select class="form-select" id="payment_terms" name="payment_terms">
                                     <option value="">Select Payment Terms</option>
-                                    <option value="COD">COD (Cash on Delivery)</option>
-                                    <option value="Cheque">Cheque Payment</option>
-                                    <option value="Bank Transfer">Bank Transfer</option>
+                                    <?= options(array_combine(paymentTerms(), paymentTerms())) ?>
                                 </select>
                             </div>
                         </div>
 
+                        <p class="text-muted small">Once goods are received from a vendor, these four figures are worked out from its deliveries.</p>
                         <div class="row">
                             <div class="col-md-6 mb-3">
                                 <label for="vendor_score" class="form-label">Vendor Score (0-10)</label>
@@ -780,8 +497,8 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
-                    <p>Are you sure you want to delete vendor <strong id="deleteVendorName"></strong>?</p>
-                    <p class="text-muted">This action cannot be undone.</p>
+                    <p>Are you sure you want to deactivate vendor <strong id="deleteVendorName"></strong>?</p>
+                    <p class="text-muted">Its history is kept. You can edit the vendor to activate it again.</p>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -919,33 +636,8 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <?php ob_start(); ?>
     <script>
-        // Auto-refresh notification badge every 30 seconds
-        setInterval(function() {
-            fetch('notification_center.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'ajax=1&action=get_count'
-            })
-            .then(response => response.json())
-            .then(data => {
-                const navLink = document.querySelector('.nav-link[href="notification_center.php"]');
-                if (!navLink) return;
-                let badge = navLink.querySelector('.badge');
-                if (data.count > 0) {
-                    if (badge) {
-                        badge.textContent = data.count;
-                    } else {
-                        navLink.innerHTML += ` <span class="badge bg-danger ms-2">${data.count}</span>`;
-                    }
-                } else if (badge) {
-                    badge.remove();
-                }
-            })
-            .catch(() => {});
-        }, 30000);
-
         function editVendor(vendor) {
             document.getElementById('vendorModalTitle').textContent = 'Edit Vendor';
             document.getElementById('vendorAction').value = 'update';
@@ -1027,5 +719,4 @@ $totalPages = ceil($totalVendors / ITEMS_PER_PAGE);
             document.getElementById('contractVendorId').value = '';
         });
     </script>
-</body>
-</html>
+<?php pageFooter(ob_get_clean());

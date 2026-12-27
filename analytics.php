@@ -6,29 +6,41 @@
 
 require_once 'config/config.php';
 require_once 'auth/auth.php';
-require_once 'includes/notifications.php';
+require_once 'includes/layout.php';
 
 // Check authentication and permissions
 requireLogin();
 requirePermission('view_analytics');
 
-$db = new Database();
-$conn = $db->getConnection();
+$conn = db();
 
-// Unread notifications count for sidebar badge
-$notificationSystem = new NotificationSystem();
-$unread_notifications = $notificationSystem->getUnreadCount($_SESSION['user_id']);
+// Date range, defaulting to the last 90 days
+$valid_date = function ($value, $default) {
+    try {
+        return dateOrNull($value, 'Date') ?: $default;
+    } catch (UserError $e) {
+        return $default;
+    }
+};
+$start_date = $valid_date($_GET['start_date'] ?? '', date('Y-m-d', strtotime('-90 days')));
+$end_date = $valid_date($_GET['end_date'] ?? '', date('Y-m-d'));
+$can_audit = hasPermission('audit_logs');
+$report_type = $_GET['report_type'] ?? 'overview';
+if (!in_array($report_type, ['overview', 'financial', 'performance', 'compliance', 'audit'], true) || ($report_type === 'audit' && !$can_audit)) {
+    $report_type = 'overview';
+}
+$export = !empty($_GET['export']);
 
-// Get date range (default to last 90 days)
-$start_date = $_GET['start_date'] ?? date('Y-m-d', strtotime('-90 days')); // 90 days ago
-$end_date = $_GET['end_date'] ?? date('Y-m-d'); // Today
-$report_type = $_GET['report_type'] ?? 'overview'; // overview, financial, performance, compliance, audit
-$export = $_GET['export'] ?? false; // Export flag
+// Spend counts orders that were placed: not drafts, not cancelled.
+$placed = "po.status NOT IN ('draft', 'cancelled')";
+// Department figures count requisitions that were approved or ordered.
+$approved = "pr.status IN ('approved', 'converted_to_po')";
 
-// Validate dates
-if (!strtotime($start_date) || !strtotime($end_date)) {
-    $start_date = date('Y-m-d', strtotime('-90 days'));
-    $end_date = date('Y-m-d');
+/** Stop spreadsheet programs from running text that looks like a formula. */
+function csvRow($output, array $row) {
+    fputcsv($output, array_map(function ($value) {
+        return is_string($value) && preg_match('/^[=+\-@\t\r]/', $value) ? "'" . $value : $value;
+    }, $row), ',', '"', '\\');
 }
 
 // Get analytics data
@@ -45,8 +57,8 @@ $analytics = [];
     // Total spend in period
     try {
         $sql = "SELECT COALESCE(SUM(total_amount), 0) as total_spend 
-                FROM purchase_orders 
-                WHERE created_at BETWEEN ? AND ?";
+                FROM purchase_orders po
+                WHERE $placed AND po.created_at BETWEEN ? AND ?";
         $stmt = $conn->prepare($sql);
         $stmt->execute([$start_date . ' 00:00:00', $end_date . ' 23:59:59']);
         $analytics['total_spend'] = $stmt->fetchColumn();
@@ -61,7 +73,7 @@ $analytics = [];
                 FROM purchase_orders po
                 JOIN po_items poi ON po.id = poi.po_id
                 JOIN inventory_items ii ON poi.item_id = ii.id
-                WHERE po.created_at BETWEEN ? AND ?
+                WHERE $placed AND po.created_at BETWEEN ? AND ?
                 GROUP BY ii.category
                 ORDER BY category_spend DESC";
         $stmt = $conn->prepare($sql);
@@ -77,7 +89,7 @@ $analytics = [];
         $sql = "SELECT v.name, COALESCE(SUM(po.total_amount), 0) as vendor_spend, COUNT(po.id) as po_count,
                        v.vendor_score, v.delivery_time_avg, v.defect_rate, v.on_time_percentage
                 FROM vendors v
-                LEFT JOIN purchase_orders po ON v.id = po.vendor_id AND po.created_at BETWEEN ? AND ?
+                LEFT JOIN purchase_orders po ON v.id = po.vendor_id AND $placed AND po.created_at BETWEEN ? AND ?
                 WHERE v.is_active = 1
                 GROUP BY v.id, v.name, v.vendor_score, v.delivery_time_avg, v.defect_rate, v.on_time_percentage
                 ORDER BY vendor_spend DESC
@@ -93,8 +105,8 @@ $analytics = [];
     // Monthly spend trend (last 12 months)
     try {
         $sql = "SELECT DATE_FORMAT(created_at, '%Y-%m') as month, COALESCE(SUM(total_amount), 0) as monthly_spend
-                FROM purchase_orders
-                WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
+                FROM purchase_orders po
+                WHERE $placed AND created_at >= DATE_SUB(DATE_FORMAT(CURDATE(), '%Y-%m-01'), INTERVAL 11 MONTH)
                 GROUP BY DATE_FORMAT(created_at, '%Y-%m')
                 ORDER BY month ASC";
         $stmt = $conn->prepare($sql);
@@ -157,9 +169,9 @@ $analytics = [];
                     FROM purchase_orders po
                     JOIN vendors v ON po.vendor_id = v.id
                     LEFT JOIN vendor_contracts vc ON v.id = vc.vendor_id 
-                        AND vc.status = 'active' 
-                        AND po.created_at BETWEEN vc.start_date AND vc.end_date
-                    WHERE vc.id IS NULL
+                        AND vc.status IN ('active', 'expiring', 'expired')
+                        AND DATE(po.created_at) BETWEEN vc.start_date AND vc.end_date
+                    WHERE vc.id IS NULL AND $placed
                     AND po.created_at BETWEEN ? AND ?
                     ORDER BY po.total_amount DESC";
             $stmt = $conn->prepare($sql);
@@ -177,7 +189,7 @@ $analytics = [];
     try {
         $sql = "SELECT pr.department, COALESCE(SUM(pr.total_amount), 0) as dept_spend, COUNT(pr.id) as req_count
                 FROM purchase_requisitions pr
-                WHERE pr.created_at BETWEEN ? AND ?
+                WHERE $approved AND pr.created_at BETWEEN ? AND ?
                 GROUP BY pr.department
                 ORDER BY dept_spend DESC";
         $stmt = $conn->prepare($sql);
@@ -192,7 +204,7 @@ $analytics = [];
     try {
         $sql = "SELECT po.payment_terms, COUNT(*) as count, COALESCE(SUM(po.total_amount), 0) as total_amount
                 FROM purchase_orders po
-                WHERE po.created_at BETWEEN ? AND ?
+                WHERE $placed AND po.created_at BETWEEN ? AND ?
                 GROUP BY po.payment_terms
                 ORDER BY total_amount DESC";
         $stmt = $conn->prepare($sql);
@@ -203,39 +215,19 @@ $analytics = [];
         $analytics['payment_terms_analysis'] = [];
     }
 
-    // Audit logs for the period (with fallback to last 365 days if empty)
-    try {
-        $sql = "SELECT al.*, u.username, u.first_name, u.last_name
-                FROM audit_logs al
-                LEFT JOIN users u ON al.user_id = u.id
-                WHERE al.created_at BETWEEN ? AND ?
-                ORDER BY al.created_at DESC
-                LIMIT 100";
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([$start_date . ' 00:00:00', $end_date . ' 23:59:59']);
-        $analytics['audit_logs'] = $stmt->fetchAll();
-        if (empty($analytics['audit_logs'])) {
-            $sql = "SELECT al.*, u.username, u.first_name, u.last_name
-                    FROM audit_logs al
-                    LEFT JOIN users u ON al.user_id = u.id
-                    WHERE al.created_at >= DATE_SUB(CURDATE(), INTERVAL 365 DAY)
-                    ORDER BY al.created_at DESC
-                    LIMIT 100";
-            $stmt = $conn->prepare($sql);
-            $stmt->execute();
-            $analytics['audit_logs'] = $stmt->fetchAll();
-        }
-    } catch (Exception $e) {
-        error_log("Analytics audit_logs error: " . $e->getMessage());
-        $analytics['audit_logs'] = [];
-    }
+    // Audit log for the period, only for users allowed to see it
+    $analytics['audit_logs'] = $can_audit ? dbAll(
+        "SELECT al.*, u.username, u.first_name, u.last_name FROM audit_logs al LEFT JOIN users u ON al.user_id = u.id
+         WHERE al.created_at BETWEEN ? AND ? ORDER BY al.id DESC LIMIT " . ($export ? 10000 : 100),
+        [$start_date . ' 00:00:00', $end_date . ' 23:59:59']
+    ) : [];
 
     // Vendor performance metrics
     try {
         $sql = "SELECT v.name, v.vendor_score, v.delivery_time_avg, v.defect_rate, v.on_time_percentage,
                        COUNT(po.id) as total_pos, COALESCE(SUM(po.total_amount), 0) as total_spend
                 FROM vendors v
-                LEFT JOIN purchase_orders po ON v.id = po.vendor_id AND po.created_at BETWEEN ? AND ?
+                LEFT JOIN purchase_orders po ON v.id = po.vendor_id AND $placed AND po.created_at BETWEEN ? AND ?
                 WHERE v.is_active = 1
                 GROUP BY v.id, v.name, v.vendor_score, v.delivery_time_avg, v.defect_rate, v.on_time_percentage
                 ORDER BY v.vendor_score DESC";
@@ -251,7 +243,7 @@ $analytics = [];
     try {
         $sql = "SELECT pr.cost_center, COALESCE(SUM(pr.total_amount), 0) as cost_center_spend, COUNT(pr.id) as req_count
                 FROM purchase_requisitions pr
-                WHERE pr.created_at BETWEEN ? AND ? AND pr.cost_center IS NOT NULL
+                WHERE $approved AND pr.created_at BETWEEN ? AND ? AND COALESCE(pr.cost_center, '') <> ''
                 GROUP BY pr.cost_center
                 ORDER BY cost_center_spend DESC";
         $stmt = $conn->prepare($sql);
@@ -272,7 +264,7 @@ $analytics = [];
                     AVG(CASE WHEN status = 'approved' AND approved_at IS NOT NULL 
                         THEN TIMESTAMPDIFF(HOUR, created_at, approved_at) END) as avg_approval_hours
                 FROM approvals
-                WHERE created_at BETWEEN ? AND ?";
+                WHERE status <> 'skipped' AND created_at BETWEEN ? AND ?";
         $stmt = $conn->prepare($sql);
         $stmt->execute([$start_date . ' 00:00:00', $end_date . ' 23:59:59']);
         $analytics['approval_metrics'] = $stmt->fetch();
@@ -287,30 +279,17 @@ $analytics = [];
         ];
     }
 
-    // Dead stock reporting (items with no movement in last 180 days and high stock levels)
-    try {
-        $sql = "SELECT ii.id, ii.item_code, ii.name, ii.current_stock, ii.reorder_point, 
-                       ii.unit_cost, ii.category, v.name as supplier_name,
-                       (ii.current_stock * ii.unit_cost) as total_value,
-                       DATEDIFF(CURDATE(), IFNULL(MAX(poi.created_at), '1900-01-01')) as days_since_last_order,
-                       COUNT(DISTINCT poi.po_id) as total_orders
-                FROM inventory_items ii
-                LEFT JOIN vendors v ON ii.supplier_id = v.id
-                LEFT JOIN po_items poi ON ii.id = poi.item_id 
-                    AND poi.created_at >= DATE_SUB(CURDATE(), INTERVAL 180 DAY)
-                WHERE ii.is_active = 1
-                    AND ii.current_stock > (ii.reorder_point * 2)
-                GROUP BY ii.id, ii.item_code, ii.name, ii.current_stock, ii.reorder_point, 
-                         ii.unit_cost, ii.category, v.name
-                HAVING days_since_last_order >= 90 OR (days_since_last_order IS NULL AND ii.created_at < DATE_SUB(CURDATE(), INTERVAL 180 DAY))
-                ORDER BY total_value DESC";
-        $stmt = $conn->prepare($sql);
-        $stmt->execute();
-        $analytics['dead_stock_items'] = $stmt->fetchAll();
-    } catch (Exception $e) {
-        error_log("Analytics dead_stock_items error: " . $e->getMessage());
-        $analytics['dead_stock_items'] = [];
-    }
+    // Dead stock: items in stock with nothing issued or used for 180 days
+    $analytics['dead_stock_items'] = dbAll(
+        "SELECT ii.item_code, ii.name, ii.category, ii.current_stock, ii.reorder_point, v.name AS supplier_name,
+                ii.current_stock * ii.unit_cost AS total_value, MAX(t.transaction_date) AS last_used,
+                DATEDIFF(CURDATE(), COALESCE(MAX(t.transaction_date), ii.created_at)) AS idle_days
+         FROM inventory_items ii LEFT JOIN vendors v ON ii.supplier_id = v.id
+         LEFT JOIN inventory_transactions t ON t.item_id = ii.id AND t.transaction_type IN ('issue', 'consumption')
+         WHERE ii.is_active = 1 AND ii.current_stock > 0
+         GROUP BY ii.id, ii.item_code, ii.name, ii.category, ii.current_stock, ii.reorder_point, v.name, ii.unit_cost, ii.created_at
+         HAVING idle_days >= 180 ORDER BY total_value DESC"
+    );
 
     // Contract renewal alerts (contracts expiring within 90 days)
     $has_contracts_alerts = false;
@@ -360,39 +339,39 @@ if ($export) {
     
     switch ($report_type) {
         case 'overview':
-            fputcsv($output, ['Report Type', 'Overview Report']);
-            fputcsv($output, ['Date Range', $start_date . ' to ' . $end_date]);
-            fputcsv($output, ['Generated', date('Y-m-d H:i:s')]);
-            fputcsv($output, []);
-            fputcsv($output, ['Metric', 'Value']);
-            fputcsv($output, ['Total Spend', formatCurrency($analytics['total_spend'])]);
-            fputcsv($output, ['Average Approval Time', $analytics['avg_approval_time'] ? number_format($analytics['avg_approval_time'], 1) . ' hours' : 'N/A']);
-            fputcsv($output, ['Low Stock Items', count($analytics['low_stock_items'])]);
-            fputcsv($output, ['Maverick Spending', count($analytics['maverick_spending'])]);
+            csvRow($output, ['Report Type', 'Overview Report']);
+            csvRow($output, ['Date Range', $start_date . ' to ' . $end_date]);
+            csvRow($output, ['Generated', date('Y-m-d H:i:s')]);
+            csvRow($output, []);
+            csvRow($output, ['Metric', 'Value']);
+            csvRow($output, ['Total Spend', formatCurrency($analytics['total_spend'])]);
+            csvRow($output, ['Average Approval Time', $analytics['avg_approval_time'] ? number_format($analytics['avg_approval_time'], 1) . ' hours' : 'N/A']);
+            csvRow($output, ['Low Stock Items', count($analytics['low_stock_items'])]);
+            csvRow($output, ['Maverick Spending', count($analytics['maverick_spending'])]);
             break;
             
         case 'financial':
-            fputcsv($output, ['Report Type', 'Financial Report']);
-            fputcsv($output, ['Date Range', $start_date . ' to ' . $end_date]);
-            fputcsv($output, ['Generated', date('Y-m-d H:i:s')]);
-            fputcsv($output, []);
-            fputcsv($output, ['Category', 'Spend Amount']);
+            csvRow($output, ['Report Type', 'Financial Report']);
+            csvRow($output, ['Date Range', $start_date . ' to ' . $end_date]);
+            csvRow($output, ['Generated', date('Y-m-d H:i:s')]);
+            csvRow($output, []);
+            csvRow($output, ['Category', 'Spend Amount']);
             foreach ($analytics['spend_by_category'] as $category) {
-                fputcsv($output, [$category['category'], formatCurrency($category['category_spend'])]);
+                csvRow($output, [$category['category'], formatCurrency($category['category_spend'])]);
             }
             break;
             
         case 'performance':
-            fputcsv($output, ['Report Type', 'Performance Report']);
-            fputcsv($output, ['Date Range', $start_date . ' to ' . $end_date]);
-            fputcsv($output, ['Generated', date('Y-m-d H:i:s')]);
-            fputcsv($output, []);
-            fputcsv($output, ['Vendor Name', 'Total Spend', 'PO Count', 'Average Order Value']);
+            csvRow($output, ['Report Type', 'Performance Report']);
+            csvRow($output, ['Date Range', $start_date . ' to ' . $end_date]);
+            csvRow($output, ['Generated', date('Y-m-d H:i:s')]);
+            csvRow($output, []);
+            csvRow($output, ['Vendor Name', 'Total Spend', 'PO Count', 'Average Order Value']);
             foreach ($analytics['top_vendors'] as $vendor) {
                 $total = (float)($vendor['vendor_spend'] ?? 0);
                 $count = (int)($vendor['po_count'] ?? 0);
                 $avg = $count > 0 ? $total / $count : 0;
-                fputcsv($output, [
+                csvRow($output, [
                     $vendor['name'],
                     formatCurrency($total),
                     $count,
@@ -402,31 +381,31 @@ if ($export) {
             break;
             
         case 'compliance':
-            fputcsv($output, ['Report Type', 'Compliance Report']);
-            fputcsv($output, ['Date Range', $start_date . ' to ' . $end_date]);
-            fputcsv($output, ['Generated', date('Y-m-d H:i:s')]);
-            fputcsv($output, []);
-            fputcsv($output, ['Compliance Metric', 'Value']);
-            $statusCounts = ['approved' => 0, 'rejected' => 0, 'pending' => 0];
+            csvRow($output, ['Report Type', 'Compliance Report']);
+            csvRow($output, ['Date Range', $start_date . ' to ' . $end_date]);
+            csvRow($output, ['Generated', date('Y-m-d H:i:s')]);
+            csvRow($output, []);
+            csvRow($output, ['Compliance Metric', 'Value']);
+            $statusCounts = ['approved' => 0, 'rejected' => 0, 'submitted' => 0, 'converted_to_po' => 0];
             foreach ($analytics['requisition_status'] as $row) {
                 $status = strtolower($row['status']);
                 if (isset($statusCounts[$status])) {
                     $statusCounts[$status] = (int)$row['count'];
                 }
             }
-            fputcsv($output, ['Approved Requisitions', $statusCounts['approved']]);
-            fputcsv($output, ['Rejected Requisitions', $statusCounts['rejected']]);
-            fputcsv($output, ['Pending Requisitions', $statusCounts['pending']]);
+            csvRow($output, ['Approved Requisitions', $statusCounts['approved'] + $statusCounts['converted_to_po']]);
+            csvRow($output, ['Rejected Requisitions', $statusCounts['rejected']]);
+            csvRow($output, ['Pending Requisitions', $statusCounts['submitted']]);
             break;
             
         case 'audit':
-            fputcsv($output, ['Report Type', 'Audit Log Report']);
-            fputcsv($output, ['Date Range', $start_date . ' to ' . $end_date]);
-            fputcsv($output, ['Generated', date('Y-m-d H:i:s')]);
-            fputcsv($output, []);
-            fputcsv($output, ['Date', 'User', 'Action', 'Table', 'Record ID', 'IP Address']);
+            csvRow($output, ['Report Type', 'Audit Log Report']);
+            csvRow($output, ['Date Range', $start_date . ' to ' . $end_date]);
+            csvRow($output, ['Generated', date('Y-m-d H:i:s')]);
+            csvRow($output, []);
+            csvRow($output, ['Date', 'User', 'Action', 'Table', 'Record ID', 'IP Address']);
             foreach ($analytics['audit_logs'] as $log) {
-                fputcsv($output, [
+                csvRow($output, [
                     $log['created_at'],
                     $log['username'] ?? 'System',
                     $log['action'],
@@ -442,183 +421,21 @@ if ($export) {
     exit;
 }
 
-$user = getCurrentUser();
-?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Analytics & Reports - <?php echo APP_NAME; ?></title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+pageHeader('Analytics & Reports', '<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
     <style>
-        .sidebar {
-            background: #f8f9fa;
-            min-height: 100vh;
-            padding: 0;
-            position: sticky;
-            top: 0;
-            height: 100vh;
-            overflow-y: auto;
-        }
-        .sidebar .nav-link {
-            color: #495057;
-            padding: 0.75rem 1rem;
-            border-radius: 0.375rem;
-            margin: 0.25rem 0.5rem;
-        }
-        .sidebar .nav-link:hover, .sidebar .nav-link.active {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-        }
-        .main-content {
-            padding: 2rem;
-        }
-        .card {
-            border: none;
-            border-radius: 15px;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
-        }
-        .card-header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border-radius: 15px 15px 0 0 !important;
-        }
-        .stat-card {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border-radius: 15px;
-            padding: 1.5rem;
-            margin-bottom: 1rem;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
-        }
-        .stat-card.success {
-            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-        }
-        .stat-card.warning {
-            background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
-        }
-        .stat-card.danger {
-            background: linear-gradient(135deg, #ff9a9e 0%, #fecfef 100%);
-        }
-        .stat-card.info {
-            background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
-        }
-        .chart-container {
-            position: relative;
-            height: 300px;
-        }
-        .report-tabs {
-            border-bottom: 2px solid #e9ecef;
-            margin-bottom: 2rem;
-        }
-        .report-tabs .nav-link {
-            border: none;
-            border-bottom: 3px solid transparent;
-            color: #6c757d;
-            font-weight: 500;
-        }
-        .report-tabs .nav-link.active {
-            border-bottom-color: #667eea;
-            color: #667eea;
-            background: none;
-        }
-        .metric-card {
-            background: white;
-            border-radius: 10px;
-            padding: 1.5rem;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
-            border-left: 4px solid #667eea;
-        }
-        .metric-card.success { border-left-color: #28a745; }
-        .metric-card.warning { border-left-color: #ffc107; }
-        .metric-card.danger { border-left-color: #dc3545; }
-        .metric-card.info { border-left-color: #17a2b8; }
-        .log-entry {
-            border-left: 3px solid #667eea;
-            padding: 0.75rem;
-            margin-bottom: 0.5rem;
-            background: #f8f9fa;
-            border-radius: 0 5px 5px 0;
-        }
-        .log-entry.create { border-left-color: #28a745; }
-        .log-entry.update { border-left-color: #ffc107; }
-        .log-entry.delete { border-left-color: #dc3545; }
-        .log-entry.approve { border-left-color: #17a2b8; }
-    </style>
-</head>
-<body>
-    <div class="container-fluid">
-        <div class="row">
-            <!-- Sidebar -->
-            <div class="col-md-3 col-lg-2 sidebar">
-                <div class="p-3">
-                    <h5 class="text-primary fw-bold"><?php echo APP_NAME; ?></h5>
-                    <hr>
-                    <nav class="nav flex-column">
-                        <a class="nav-link" href="dashboard.php">
-                            <i class="bi bi-speedometer2 me-2"></i>Dashboard
-                        </a>
-                        <?php if (hasPermission('manage_vendors')): ?>
-                        <a class="nav-link" href="vendor.php">
-                            <i class="bi bi-building me-2"></i>Vendors
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('create_requisition')): ?>
-                        <a class="nav-link" href="requisition.php">
-                            <i class="bi bi-file-earmark-text me-2"></i>Requisitions
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('approve_requisition')): ?>
-                        <a class="nav-link" href="approval.php">
-                            <i class="bi bi-check-circle me-2"></i>Approvals
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('create_po')): ?>
-                        <a class="nav-link" href="purchase_order.php">
-                            <i class="bi bi-receipt me-2"></i>Purchase Orders
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('view_inventory')): ?>
-                        <a class="nav-link" href="inventory.php">
-                            <i class="bi bi-boxes me-2"></i>Inventory
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('view_analytics')): ?>
-                        <a class="nav-link active" href="analytics.php">
-                            <i class="bi bi-graph-up me-2"></i>Analytics
-                        </a>
-                        <?php endif; ?>
-                        <?php if (hasPermission('manage_users')): ?>
-                        <a class="nav-link" href="admin_dashboard.php">
-                            <i class="bi bi-shield-check me-2"></i>Admin Panel
-                        </a>
-                        <?php endif; ?>
-                        <a class="nav-link" href="notification_center.php">
-                            <i class="bi bi-bell me-2"></i>Notifications
-                            <?php if ($unread_notifications > 0): ?>
-                                <span class="badge bg-danger ms-2"><?php echo $unread_notifications; ?></span>
-                            <?php endif; ?>
-                        </a>
-                        <hr>
-                        <a class="nav-link" href="logout.php">
-                            <i class="bi bi-box-arrow-right me-2"></i>Logout
-                        </a>
-                    </nav>
-                </div>
-            </div>
-
-            <!-- Main Content -->
-            <div class="col-md-9 col-lg-10 main-content">
+        .chart-container { position: relative; height: 300px; }
+        .metric-card { background: #fff; border-radius: 15px; padding: 1.5rem; margin-bottom: 1rem; box-shadow: 0 4px 15px rgba(0, 0, 0, .1); border-left: 4px solid #667eea; }
+        .log-entry { border-left: 4px solid #667eea; padding: .75rem 1rem; margin-bottom: .75rem; background: #f8f9fa; border-radius: 0 8px 8px 0; }
+        .log-entry pre { white-space: pre-wrap; word-break: break-word; }
+    </style>');
+?>
                 <div class="d-flex justify-content-between align-items-center mb-4">
-                    <h2><i class="bi bi-graph-up me-2"></i>Analytics & Reports</h2>
+                    <h2><i class="bi bi-graph-up me-2"></i>Analytics &amp; Reports</h2>
                     <div class="d-flex gap-2">
                         <form method="GET" class="d-flex gap-2">
-                            <input type="hidden" name="report_type" value="<?php echo $report_type; ?>">
-                            <input type="date" class="form-control" name="start_date" value="<?php echo $start_date; ?>">
-                            <input type="date" class="form-control" name="end_date" value="<?php echo $end_date; ?>">
+                            <input type="hidden" name="report_type" value="<?php echo e($report_type); ?>">
+                            <input type="date" class="form-control" name="start_date" value="<?php echo e($start_date); ?>">
+                            <input type="date" class="form-control" name="end_date" value="<?php echo e($end_date); ?>">
                             <button type="submit" class="btn btn-outline-primary">
                                 <i class="bi bi-search me-2"></i>Filter
                             </button>
@@ -655,12 +472,14 @@ $user = getCurrentUser();
                             <i class="bi bi-shield-check me-2"></i>Compliance
                         </button>
                     </li>
+                    <?php if ($can_audit): ?>
                     <li class="nav-item" role="presentation">
                         <button class="nav-link <?php echo $report_type == 'audit' ? 'active' : ''; ?>" 
                                 onclick="switchReport('audit')" type="button">
                             <i class="bi bi-journal-text me-2"></i>Audit Logs
                         </button>
                     </li>
+                    <?php endif; ?>
                 </ul>
 
                 <!-- Overview Report -->
@@ -773,7 +592,7 @@ $user = getCurrentUser();
                                             <tbody>
                                                 <?php foreach ($analytics['top_vendors'] as $vendor): ?>
                                                     <tr>
-                                                        <td><?php echo htmlspecialchars($vendor['name']); ?></td>
+                                                        <td><?php echo e($vendor['name']); ?></td>
                                                         <td><?php echo formatCurrency($vendor['vendor_spend']); ?></td>
                                                         <td><?php echo $vendor['po_count']; ?></td>
                                                         <td>
@@ -813,12 +632,12 @@ $user = getCurrentUser();
                                                 <?php foreach ($analytics['low_stock_items'] as $item): ?>
                                                     <tr class="<?php echo $item['current_stock'] == 0 ? 'table-danger' : 'table-warning'; ?>">
                                                         <td>
-                                                            <strong><?php echo htmlspecialchars($item['name']); ?></strong>
-                                                            <br><small class="text-muted"><?php echo htmlspecialchars($item['item_code']); ?></small>
+                                                            <strong><?php echo e($item['name']); ?></strong>
+                                                            <br><small class="text-muted"><?php echo e($item['item_code']); ?></small>
                                                         </td>
                                                         <td><?php echo $item['current_stock']; ?></td>
                                                         <td><?php echo $item['reorder_point']; ?></td>
-                                                        <td><?php echo htmlspecialchars($item['supplier_name'] ?: 'N/A'); ?></td>
+                                                        <td><?php echo e($item['supplier_name'] ?: 'N/A'); ?></td>
                                                     </tr>
                                                 <?php endforeach; ?>
                                             </tbody>
@@ -877,7 +696,7 @@ $user = getCurrentUser();
                                         <tbody>
                                             <?php foreach ($analytics['department_spend'] as $dept): ?>
                                                 <tr>
-                                                    <td><?php echo htmlspecialchars($dept['department']); ?></td>
+                                                    <td><?php echo e($dept['department']); ?></td>
                                                     <td><?php echo formatCurrency($dept['dept_spend']); ?></td>
                                                     <td><?php echo $dept['req_count']; ?></td>
                                                     <td><?php echo formatCurrency($dept['dept_spend'] / $dept['req_count']); ?></td>
@@ -908,7 +727,7 @@ $user = getCurrentUser();
                                         <tbody>
                                             <?php foreach ($analytics['payment_terms_analysis'] as $payment): ?>
                                                 <tr>
-                                                    <td><?php echo htmlspecialchars($payment['payment_terms']); ?></td>
+                                                    <td><?php echo e($payment['payment_terms']); ?></td>
                                                     <td><?php echo $payment['count']; ?></td>
                                                     <td><?php echo formatCurrency($payment['total_amount']); ?></td>
                                                     <td><?php echo formatCurrency($payment['total_amount'] / $payment['count']); ?></td>
@@ -975,7 +794,7 @@ $user = getCurrentUser();
                                         <tbody>
                                             <?php foreach ($analytics['vendor_performance'] as $vendor): ?>
                                                 <tr>
-                                                    <td><?php echo htmlspecialchars($vendor['name']); ?></td>
+                                                    <td><?php echo e($vendor['name']); ?></td>
                                                     <td>
                                                         <span class="badge bg-<?php echo $vendor['vendor_score'] >= 8 ? 'success' : ($vendor['vendor_score'] >= 6 ? 'warning' : 'danger'); ?>">
                                                             <?php echo number_format($vendor['vendor_score'], 1); ?>
@@ -1022,8 +841,8 @@ $user = getCurrentUser();
                                             <tbody>
                                                 <?php foreach ($analytics['maverick_spending'] as $po): ?>
                                                     <tr>
-                                                        <td><?php echo htmlspecialchars($po['po_number']); ?></td>
-                                                        <td><?php echo htmlspecialchars($po['vendor_name']); ?></td>
+                                                        <td><?php echo e($po['po_number']); ?></td>
+                                                        <td><?php echo e($po['vendor_name']); ?></td>
                                                         <td><?php echo formatCurrency($po['total_amount']); ?></td>
                                                         <td><?php echo formatDate($po['created_at']); ?></td>
                                                     </tr>
@@ -1054,7 +873,7 @@ $user = getCurrentUser();
                                         <tbody>
                                             <?php foreach ($analytics['cost_center_analysis'] as $cc): ?>
                                                 <tr>
-                                                    <td><?php echo htmlspecialchars($cc['cost_center']); ?></td>
+                                                    <td><?php echo e($cc['cost_center']); ?></td>
                                                     <td><?php echo formatCurrency($cc['cost_center_spend']); ?></td>
                                                     <td><?php echo $cc['req_count']; ?></td>
                                                     <td><?php echo formatCurrency($cc['cost_center_spend'] / $cc['req_count']); ?></td>
@@ -1087,7 +906,7 @@ $user = getCurrentUser();
                                                     <th>Category</th>
                                                     <th>Current Stock</th>
                                                     <th>Reorder Point</th>
-                                                    <th>Days Since Last Order</th>
+                                                    <th>Days Without Use</th>
                                                     <th>Total Value</th>
                                                     <th>Supplier</th>
                                                 </tr>
@@ -1095,18 +914,18 @@ $user = getCurrentUser();
                                             <tbody>
                                                 <?php foreach ($analytics['dead_stock_items'] as $item): ?>
                                                     <tr>
-                                                        <td><?php echo htmlspecialchars($item['item_code']); ?></td>
-                                                        <td><strong><?php echo htmlspecialchars($item['name']); ?></strong></td>
-                                                        <td><?php echo htmlspecialchars($item['category']); ?></td>
+                                                        <td><?php echo e($item['item_code']); ?></td>
+                                                        <td><strong><?php echo e($item['name']); ?></strong></td>
+                                                        <td><?php echo e($item['category']); ?></td>
                                                         <td><?php echo $item['current_stock']; ?></td>
                                                         <td><?php echo $item['reorder_point']; ?></td>
                                                         <td>
-                                                            <span class="badge bg-<?php echo $item['days_since_last_order'] >= 180 ? 'danger' : 'warning'; ?>">
-                                                                <?php echo $item['days_since_last_order'] ?? 'No orders'; ?>
+                                                            <span class="badge bg-<?php echo $item['idle_days'] >= 365 ? 'danger' : 'warning'; ?>">
+                                                                <?php echo (int)$item['idle_days'] . ($item['last_used'] ? '' : ' (never used)'); ?>
                                                             </span>
                                                         </td>
                                                         <td><?php echo formatCurrency($item['total_value']); ?></td>
-                                                        <td><?php echo htmlspecialchars($item['supplier_name']); ?></td>
+                                                        <td><?php echo e($item['supplier_name']); ?></td>
                                                     </tr>
                                                 <?php endforeach; ?>
                                             </tbody>
@@ -1142,9 +961,9 @@ $user = getCurrentUser();
                                         <tbody>
                                             <?php foreach ($analytics['contracts_expiring'] as $contract): ?>
                                                 <tr>
-                                                    <td><strong><?php echo htmlspecialchars($contract['contract_number']); ?></strong></td>
-                                                    <td><?php echo htmlspecialchars($contract['contract_name']); ?></td>
-                                                    <td><?php echo htmlspecialchars($contract['vendor_name']); ?></td>
+                                                    <td><strong><?php echo e($contract['contract_number']); ?></strong></td>
+                                                    <td><?php echo e($contract['contract_name']); ?></td>
+                                                    <td><?php echo e($contract['vendor_name']); ?></td>
                                                     <td><?php echo formatDate($contract['end_date']); ?></td>
                                                     <td>
                                                         <span class="badge bg-<?php echo $contract['days_to_expiry'] <= 30 ? 'danger' : 'warning'; ?>">
@@ -1183,26 +1002,26 @@ $user = getCurrentUser();
                                 <?php else: ?>
                                     <div class="audit-logs">
                                         <?php foreach ($analytics['audit_logs'] as $log): ?>
-                                            <div class="log-entry <?php echo strtolower($log['action']); ?>">
+                                            <div class="log-entry">
                                                 <div class="d-flex justify-content-between align-items-start">
                                                     <div>
-                                                        <strong><?php echo htmlspecialchars($log['action']); ?></strong>
-                                                        on <code><?php echo htmlspecialchars($log['table_name']); ?></code>
+                                                        <strong><?php echo e($log['action']); ?></strong>
+                                                        on <code><?php echo e($log['table_name']); ?></code>
                                                         <?php if ($log['record_id']): ?>
                                                             (ID: <?php echo $log['record_id']; ?>)
                                                         <?php endif; ?>
                                                         <br>
                                                         <small class="text-muted">
-                                                            By: <?php echo htmlspecialchars($log['first_name'] . ' ' . $log['last_name'] . ' (' . $log['username'] . ')'); ?>
-                                                            | <?php echo formatDate($log['created_at']); ?>
+                                                            By: <?php echo e($log['username'] ? $log['first_name'] . ' ' . $log['last_name'] . ' (' . $log['username'] . ')' : 'System'); ?>
+                                                            | <?php echo formatDate($log['created_at'], 'M d, Y H:i'); ?>
                                                         </small>
                                                     </div>
-                                                    <small class="text-muted"><?php echo $log['ip_address']; ?></small>
+                                                    <small class="text-muted"><?php echo e($log['ip_address']); ?></small>
                                                 </div>
                                                 <?php if ($log['new_values']): ?>
                                                     <div class="mt-2">
                                                         <small class="text-muted">Details:</small>
-                                                        <pre class="small bg-light p-2 rounded mt-1"><?php echo htmlspecialchars($log['new_values']); ?></pre>
+                                                        <pre class="small bg-light p-2 rounded mt-1"><?php echo e($log['new_values']); ?></pre>
                                                     </div>
                                                 <?php endif; ?>
                                             </div>
@@ -1214,36 +1033,8 @@ $user = getCurrentUser();
                     </div>
                 </div>
                 <?php endif; ?>
-            </div>
-        </div>
-    </div>
-
+    <?php ob_start(); ?>
     <script>
-        // Auto-refresh notification badge every 30 seconds
-        setInterval(function() {
-            fetch('notification_center.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'ajax=1&action=get_count'
-            })
-            .then(response => response.json())
-            .then(data => {
-                const navLink = document.querySelector('.nav-link[href="notification_center.php"]');
-                if (!navLink) return;
-                let badge = navLink.querySelector('.badge');
-                if (data.count > 0) {
-                    if (badge) {
-                        badge.textContent = data.count;
-                    } else {
-                        navLink.innerHTML += ` <span class="badge bg-danger ms-2">${data.count}</span>`;
-                    }
-                } else if (badge) {
-                    badge.remove();
-                }
-            })
-            .catch(() => {});
-        }, 30000);
-
         function switchReport(type) {
             const url = new URL(window.location);
             url.searchParams.set('report_type', type);
@@ -1258,7 +1049,7 @@ $user = getCurrentUser();
 
         // Category Chart
         (function(){
-            const categoryData = <?php echo json_encode($analytics['spend_by_category']); ?>;
+            const categoryData = <?php echo json_encode($analytics['spend_by_category'], JSON_HEX_TAG | JSON_HEX_AMP); ?>;
             const categoryCtx = document.getElementById('categoryChart');
             if (!categoryCtx || !Array.isArray(categoryData) || categoryData.length === 0 || typeof Chart === 'undefined') return;
             const categoryLabels = categoryData.map(item => item.category || 'Uncategorized');
@@ -1289,7 +1080,7 @@ $user = getCurrentUser();
 
         // Trend Chart
         (function(){
-            const trendData = <?php echo json_encode($analytics['monthly_trend']); ?>;
+            const trendData = <?php echo json_encode($analytics['monthly_trend'], JSON_HEX_TAG | JSON_HEX_AMP); ?>;
             const trendCtx = document.getElementById('trendChart');
             if (!trendCtx || !Array.isArray(trendData) || trendData.length === 0 || typeof Chart === 'undefined') return;
             const trendLabels = trendData.map(item => item.month);
@@ -1324,5 +1115,4 @@ $user = getCurrentUser();
             });
         })();
     </script>
-</body>
-</html>
+<?php pageFooter(ob_get_clean());

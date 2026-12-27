@@ -1,69 +1,26 @@
 <?php
 /**
- * Login Page
- * Handles user authentication
+ * Login page
  */
-
 require_once 'config/config.php';
 require_once 'auth/auth.php';
 
-$error_message = '';
-$success_message = '';
-
-// Handle login form submission
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['login'])) {
-    if (!verifyCSRFToken($_POST['csrf_token'])) {
-        $error_message = 'Invalid request. Please try again.';
-    } else {
-        $username = sanitizeInput($_POST['username']);
-        $password = $_POST['password'];
-        
-        if (empty($username) || empty($password)) {
-            $error_message = 'Please enter both username and password.';
-        } else {
-            $auth = new Auth();
-            if ($auth->login($username, $password)) {
-                header('Location: dashboard.php');
-                exit;
-            } else {
-                $error_message = 'Invalid username or password.';
-            }
-        }
-    }
+if (isLoggedIn()) {
+    header('Location: dashboard.php');
+    exit;
 }
 
-// Handle registration form submission
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['register'])) {
-    if (!verifyCSRFToken($_POST['csrf_token'])) {
-        $error_message = 'Invalid request. Please try again.';
+$error_message = '';
+$success_message = isset($_GET['message']) && $_GET['message'] === 'logged_out' ? 'You have been signed out.' : '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!verifyCSRFToken($_POST['csrf_token'] ?? null)) {
+        $error_message = 'Your session has expired. Please try again.';
+    } elseif ((new Auth())->login(sanitizeInput($_POST['username'] ?? ''), $_POST['password'] ?? '')) {
+        header('Location: dashboard.php');
+        exit;
     } else {
-        $userData = [
-            'username' => sanitizeInput($_POST['reg_username']),
-            'email' => sanitizeInput($_POST['reg_email']),
-            'password' => $_POST['reg_password'],
-            'first_name' => sanitizeInput($_POST['reg_first_name']),
-            'last_name' => sanitizeInput($_POST['reg_last_name']),
-            'role_id' => 4 // Default to inventory_manager role
-        ];
-        
-        // Validate input
-        if (empty($userData['username']) || empty($userData['email']) || empty($userData['password']) || 
-            empty($userData['first_name']) || empty($userData['last_name'])) {
-            $error_message = 'Please fill in all fields.';
-        } elseif ($userData['password'] !== $_POST['reg_confirm_password']) {
-            $error_message = 'Passwords do not match.';
-        } elseif (strlen($userData['password']) < 6) {
-            $error_message = 'Password must be at least 6 characters long.';
-        } else {
-            $auth = new Auth();
-            $result = $auth->register($userData);
-            
-            if ($result['success']) {
-                $success_message = 'Registration successful! Please login.';
-            } else {
-                $error_message = $result['message'];
-            }
-        }
+        $error_message = 'Invalid username or password.';
     }
 }
 ?>
@@ -117,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['register'])) {
                     <?php if ($error_message): ?>
                         <div class="alert alert-danger alert-dismissible fade show" role="alert">
                             <i class="bi bi-exclamation-triangle me-2"></i>
-                            <?php echo $error_message; ?>
+                            <?php echo e($error_message); ?>
                             <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                         </div>
                     <?php endif; ?>
@@ -125,7 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['register'])) {
                     <?php if ($success_message): ?>
                         <div class="alert alert-success alert-dismissible fade show" role="alert">
                             <i class="bi bi-check-circle me-2"></i>
-                            <?php echo $success_message; ?>
+                            <?php echo e($success_message); ?>
                             <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                         </div>
                     <?php endif; ?>
@@ -170,8 +127,5 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['register'])) {
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        // Registration disabled
-    </script>
 </body>
 </html>

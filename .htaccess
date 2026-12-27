@@ -1,0 +1,7 @@
+# Keep source, data and tooling files out of reach of the browser.
+# /api/auth/... is an API address, not the auth folder.
+Options -Indexes
+<IfModule mod_alias.c>
+    RedirectMatch 404 (?i)(?<!/api)/(config|includes|auth|cron|migrations|tests|\.git)(/|$)
+    RedirectMatch 404 (?i)\.(sql|md|log)$
+</IfModule>

@@ -1,244 +1,112 @@
 <?php
 /**
- * Authentication Class
- * Handles user authentication and authorization
+ * Authentication and user accounts
  */
 
 require_once __DIR__ . '/../config/config.php';
 
 class Auth {
-    private $db;
-    
-    public function __construct() {
-        $this->db = new Database();
-    }
-    
-    /**
-     * Login user
-     */
     public function login($username, $password) {
-        try {
-            $conn = $this->db->getConnection();
-            
-            $sql = "SELECT u.*, r.name as role_name, r.permissions 
-                    FROM users u 
-                    JOIN roles r ON u.role_id = r.id 
-                    WHERE u.username = ? AND u.is_active = 1";
-            
-            $stmt = $conn->prepare($sql);
-            $stmt->execute([$username]);
-            $user = $stmt->fetch();
-            
-            if ($user && password_verify($password, $user['password_hash'])) {
-                // Set session variables
-                $_SESSION['user_id'] = $user['id'];
-                $_SESSION['username'] = $user['username'];
-                $_SESSION['email'] = $user['email'];
-                $_SESSION['first_name'] = $user['first_name'];
-                $_SESSION['last_name'] = $user['last_name'];
-                $_SESSION['role_id'] = $user['role_id'];
-                $_SESSION['role_name'] = $user['role_name'];
-                $_SESSION['permissions'] = json_decode($user['permissions'], true);
-                $_SESSION['last_activity'] = time();
-                
-                // Log login
-                logAudit('login', 'users', $user['id'], null, ['username' => $username]);
-                
-                return true;
-            }
-            
-            return false;
-        } catch (Exception $e) {
-            error_log("Login error: " . $e->getMessage());
+        $user = dbRow(
+            'SELECT u.*, r.name AS role_name, r.permissions FROM users u
+             JOIN roles r ON u.role_id = r.id WHERE u.username = ? AND u.is_active = 1',
+            [$username]
+        );
+        if (!$user || !password_verify((string)$password, $user['password_hash'])) {
             return false;
         }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
+        unset($_SESSION[CSRF_TOKEN_NAME]);
+        $_SESSION['password_mark'] = passwordMark($user['password_hash']);
+        $_SESSION['last_activity'] = time();
+        storeUserInSession($user);
+        logAudit('login', 'users', $user['id'], null, ['username' => $user['username']]);
+        return true;
     }
-    
-    /**
-     * Logout user
-     */
+
     public function logout() {
-        if (isLoggedIn()) {
+        if (!empty($_SESSION['user_id'])) {
             logAudit('logout', 'users', $_SESSION['user_id']);
         }
-        
-        // Clear session
-        session_unset();
-        session_destroy();
-        
-        return true;
-    }
-    
-    /**
-     * Register new user
-     */
-    public function register($userData) {
-        try {
-            $conn = $this->db->getConnection();
-            
-            // Check if username or email already exists
-            $sql = "SELECT COUNT(*) FROM users WHERE username = ? OR email = ?";
-            $stmt = $conn->prepare($sql);
-            $stmt->execute([$userData['username'], $userData['email']]);
-            
-            if ($stmt->fetchColumn() > 0) {
-                return ['success' => false, 'message' => 'Username or email already exists'];
-            }
-            
-            // Hash password
-            $password_hash = password_hash($userData['password'], PASSWORD_DEFAULT);
-            
-            // Insert user
-            $sql = "INSERT INTO users (username, email, password_hash, first_name, last_name, role_id) 
-                    VALUES (?, ?, ?, ?, ?, ?)";
-            
-            $stmt = $conn->prepare($sql);
-            $result = $stmt->execute([
-                $userData['username'],
-                $userData['email'],
-                $password_hash,
-                $userData['first_name'],
-                $userData['last_name'],
-                $userData['role_id']
-            ]);
-            
-            if ($result) {
-                $user_id = $this->db->lastInsertId();
-                logAudit('register', 'users', $user_id, null, $userData);
-                return ['success' => true, 'user_id' => $user_id];
-            }
-            
-            return ['success' => false, 'message' => 'Registration failed'];
-        } catch (Exception $e) {
-            error_log("Registration error: " . $e->getMessage());
-            return ['success' => false, 'message' => 'Registration failed: ' . $e->getMessage()];
+        $_SESSION = [];
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_destroy();
         }
     }
-    
-    /**
-     * Change password
-     */
-    public function changePassword($user_id, $current_password, $new_password) {
-        try {
-            $conn = $this->db->getConnection();
-            
-            // Verify current password
-            $sql = "SELECT password_hash FROM users WHERE id = ?";
-            $stmt = $conn->prepare($sql);
-            $stmt->execute([$user_id]);
-            $user = $stmt->fetch();
-            
-            if (!$user || !password_verify($current_password, $user['password_hash'])) {
-                return ['success' => false, 'message' => 'Current password is incorrect'];
-            }
-            
-            // Update password
-            $new_password_hash = password_hash($new_password, PASSWORD_DEFAULT);
-            
-            $sql = "UPDATE users SET password_hash = ? WHERE id = ?";
-            $stmt = $conn->prepare($sql);
-            $result = $stmt->execute([$new_password_hash, $user_id]);
-            
-            if ($result) {
-                logAudit('change_password', 'users', $user_id);
-                return ['success' => true];
-            }
-            
-            return ['success' => false, 'message' => 'Password change failed'];
-        } catch (Exception $e) {
-            error_log("Change password error: " . $e->getMessage());
-            return ['success' => false, 'message' => 'Password change failed'];
+
+    /** Create a user. Callers must have checked the manage_users permission. */
+    public function createUser(array $input) {
+        $data = $this->validate($input);
+        $password = $this->validPassword($input['password'] ?? '');
+        $id = dbInsert('users', $data + ['password_hash' => password_hash($password, PASSWORD_DEFAULT)]);
+        logAudit('create_user', 'users', $id, null, $data);
+        return $id;
+    }
+
+    /** Update a user; a non-empty password also resets it. */
+    public function updateUser($id, array $input) {
+        $old = dbRow('SELECT * FROM users WHERE id = ?', [$id]);
+        if (!$old) {
+            throw new UserError('User not found.');
+        }
+        $data = $this->validate($input);
+        if ((int)$id === currentUserId() && (!$data['is_active'] || $data['role_id'] !== (int)$old['role_id'])) {
+            throw new UserError('You cannot deactivate your own account or change your own role.');
+        }
+        $changes = $data;
+        if (($input['password'] ?? '') !== '') {
+            $changes['password_hash'] = password_hash($this->validPassword($input['password']), PASSWORD_DEFAULT);
+        }
+        dbUpdate('users', $id, $changes);
+        if (isset($changes['password_hash'])) {
+            logAudit('reset_password', 'users', $id);
+            $this->keepOwnSession($id, $changes['password_hash']);
+        }
+        logAudit('update_user', 'users', $id, $old, $data);
+    }
+
+    public function changePassword($id, $current, $new) {
+        $hash = dbValue('SELECT password_hash FROM users WHERE id = ?', [$id]);
+        if (!$hash || !password_verify((string)$current, $hash)) {
+            throw new UserError('Your current password is not correct.');
+        }
+        $newHash = password_hash($this->validPassword($new), PASSWORD_DEFAULT);
+        dbUpdate('users', $id, ['password_hash' => $newHash]);
+        $this->keepOwnSession($id, $newHash);
+        logAudit('change_password', 'users', $id);
+    }
+
+    private function keepOwnSession($id, $hash) {
+        if ((int)$id === currentUserId()) {
+            $_SESSION['password_mark'] = passwordMark($hash);
         }
     }
-    
-    /**
-     * Check session timeout
-     */
-    public function checkSessionTimeout() {
-        if (isLoggedIn() && isset($_SESSION['last_activity'])) {
-            if (time() - $_SESSION['last_activity'] > SESSION_TIMEOUT) {
-                $this->logout();
-                return false;
-            }
-            $_SESSION['last_activity'] = time();
+
+    private function validPassword($password) {
+        if (!is_string($password) || strlen($password) < MIN_PASSWORD_LENGTH) {
+            throw new UserError('Passwords must be at least ' . MIN_PASSWORD_LENGTH . ' characters.');
         }
-        return true;
+        return $password;
     }
-    
-    /**
-     * Get user by ID
-     */
-    public function getUserById($user_id) {
-        try {
-            $conn = $this->db->getConnection();
-            
-            $sql = "SELECT u.*, r.name as role_name, r.permissions 
-                    FROM users u 
-                    JOIN roles r ON u.role_id = r.id 
-                    WHERE u.id = ?";
-            
-            $stmt = $conn->prepare($sql);
-            $stmt->execute([$user_id]);
-            return $stmt->fetch();
-        } catch (Exception $e) {
-            error_log("Get user error: " . $e->getMessage());
-            return false;
+
+    private function validate(array $input) {
+        $email = requiredText($input['email'] ?? '', 'Email', 100);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new UserError('Enter a valid email address.');
         }
-    }
-    
-    /**
-     * Get all users
-     */
-    public function getAllUsers() {
-        try {
-            $conn = $this->db->getConnection();
-            
-            $sql = "SELECT u.*, r.name as role_name 
-                    FROM users u 
-                    JOIN roles r ON u.role_id = r.id 
-                    ORDER BY u.created_at DESC";
-            
-            $stmt = $conn->prepare($sql);
-            $stmt->execute();
-            return $stmt->fetchAll();
-        } catch (Exception $e) {
-            error_log("Get all users error: " . $e->getMessage());
-            return [];
+        $roleId = (int)($input['role_id'] ?? 0);
+        if (!dbValue('SELECT COUNT(*) FROM roles WHERE id = ?', [$roleId])) {
+            throw new UserError('Choose a valid role.');
         }
-    }
-    
-    /**
-     * Update user
-     */
-    public function updateUser($user_id, $userData) {
-        try {
-            $conn = $this->db->getConnection();
-            
-            // Get old values for audit
-            $old_user = $this->getUserById($user_id);
-            
-            $sql = "UPDATE users SET first_name = ?, last_name = ?, email = ?, role_id = ?, is_active = ? WHERE id = ?";
-            $stmt = $conn->prepare($sql);
-            $result = $stmt->execute([
-                $userData['first_name'],
-                $userData['last_name'],
-                $userData['email'],
-                $userData['role_id'],
-                $userData['is_active'],
-                $user_id
-            ]);
-            
-            if ($result) {
-                logAudit('update_user', 'users', $user_id, $old_user, $userData);
-                return ['success' => true];
-            }
-            
-            return ['success' => false, 'message' => 'User update failed'];
-        } catch (Exception $e) {
-            error_log("Update user error: " . $e->getMessage());
-            return ['success' => false, 'message' => 'User update failed'];
-        }
+        return [
+            'username' => requiredText($input['username'] ?? '', 'Username', 50),
+            'email' => $email,
+            'first_name' => requiredText($input['first_name'] ?? '', 'First name', 50),
+            'last_name' => requiredText($input['last_name'] ?? '', 'Last name', 50),
+            'role_id' => $roleId,
+            'is_active' => empty($input['is_active']) ? 0 : 1,
+        ];
     }
 }
-?>
-
