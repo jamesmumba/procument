@@ -1,288 +1,110 @@
 # Procurement Platform
 
-A comprehensive, secure web-based procurement management system built with PHP and MySQL. This platform provides end-to-end procurement workflow management including vendor management, purchase requisitions, approval workflows, inventory management, and analytics.
+A PHP and MySQL application that takes a purchase from request to delivery: requisitions, approvals, purchase orders, receiving, stock, vendors, budgets and reports.
 
-## Features
+Needs PHP 7.4 or later (with `pdo_mysql`, `mbstring` and `iconv`) and MySQL 5.7 or later, or MariaDB.
 
-### 🔐 Authentication & Authorization
-- Session-based authentication with secure password hashing
-- Role-based access control (Admin, Chief Procurement Officer, Inventory Manager)
-- CSRF protection and input sanitization
-- Audit trail for all user actions
+## Install
 
-### 🏢 Vendor Management
-- Complete vendor CRUD operations
-- Vendor performance scoring (delivery time, defect rate, on-time percentage)
-- Contract and certification management
-- Vendor search and filtering
+1. Create and load the database:
 
-### 📋 Purchase Requisition Workflow
-- Create and manage purchase requisitions
-- Multi-item requisition support with specifications
-- Priority levels and justification tracking
-- Department and cost center assignment
-
-### ✅ Approval Engine
-- Configurable approval rules based on amount thresholds
-- Multi-stage approval workflows
-- Mobile-friendly approval interface
-- Approval history and comments
-
-### 📦 Inventory Management
-- Item catalog with categories and specifications
-- Real-time stock level tracking
-- Automated reorder point alerts
-- Stock adjustment with audit trail
-- Supplier integration
-
-### 📊 Analytics & Reporting
-- Spend analytics by category and vendor
-- Monthly spend trends and forecasting
-- Maverick spending detection
-- Low stock alerts and reports
-- Approval time analytics
-
-### 🔌 API Endpoints
-- RESTful JSON API for all major operations
-- Authentication endpoints
-- Vendor management API
-- Requisition and approval APIs
-- Inventory management API
-
-## Technology Stack
-
-- **Backend**: PHP 7.4+ (Procedural with OOP classes)
-- **Database**: MySQL 5.7+
-- **Frontend**: HTML5, Bootstrap 5, Chart.js
-- **Security**: PDO prepared statements, password hashing, CSRF protection
-- **Server**: Apache/Nginx with PHP support
-
-## Installation
-
-### Prerequisites
-- PHP 7.4 or higher
-- MySQL 5.7 or higher
-- Web server (Apache/Nginx)
-- XAMPP/WAMP/MAMP (for local development)
-
-### Setup Instructions
-
-1. **Clone or Download**
    ```bash
-   # If using git
-   git clone <repository-url>
-   # Or download and extract the ZIP file
+   mysql -u root -p -e "CREATE DATABASE procurement_platform CHARACTER SET utf8mb4"
    ```
 
-2. **Database Setup**
-   ```sql
-   -- Create database
-   CREATE DATABASE procurement_platform;
-   
-   -- Import schema
+   ```bash
    mysql -u root -p procurement_platform < schema.sql
    ```
 
-3. **Configure Database Connection**
-   Edit `config/database.php`:
-   ```php
-   private $host = 'localhost';
-   private $db_name = 'procurement_platform';
-   private $username = 'root';
-   private $password = 'your_password';
-   ```
+2. Copy the settings file and edit it:
 
-4. **Set Permissions**
    ```bash
-   # Make sure web server can write to uploads directory
-   chmod 755 uploads/
+   cp config/local.example.php config/local.php
    ```
 
-5. **Access the Application**
-   - Open your browser
-   - Navigate to `http://localhost/procurement`
-   - Use demo credentials to login
+   Environment variables with the same names take priority.
 
-## Demo Credentials
+3. Open the site and sign in with a demo account. **Change every demo password, or deactivate the accounts, before real use.**
 
-| Role | Username | Password | Access Level |
-|------|----------|----------|--------------|
-| Admin | admin | password123 | Full system access |
-| Chief Procurement Officer (CPO) | cpo1 | password123 | Approve requisitions, manage vendors, create POs |
-| Inventory Manager | inventory1 | password123 | Manage inventory, issue stock, transfers |
+   | Username | Role | Password |
+   |---|---|---|
+   | admin, admin2 | Admin | password123 |
+   | cpo1 | Chief Procurement Officer | password123 |
+   | inventory1 | Inventory Manager | password123 |
+   | requester1 | Requester | password123 |
 
-## File Structure
+4. Set up the scheduled jobs in [NOTIFICATION_SETUP.md](NOTIFICATION_SETUP.md).
 
-```
-procurement/
-├── api/                    # API endpoints
-│   ├── index.php          # API router
-│   ├── auth.php           # Authentication API
-│   └── vendors.php        # Vendors API
-├── auth/                  # Authentication classes
-│   └── auth.php           # Auth management
-├── config/                # Configuration files
-│   ├── config.php         # Main configuration
-│   └── database.php       # Database connection
-├── uploads/               # File uploads directory
-├── schema.sql            # Database schema
-├── index.php             # Main entry point
-├── login.php             # Login page
-├── dashboard.php         # Main dashboard
-├── vendor.php            # Vendor management
-├── requisition.php       # Purchase requisitions
-├── approval.php          # Approval workflow
-├── inventory.php         # Inventory management
-├── analytics.php         # Analytics dashboard
-└── README.md             # This file
+The `.htaccess` files need Apache with `AllowOverride All` and `mod_rewrite`. On nginx, do the same by hand:
+
+```nginx
+location ~ ^/(config|includes|auth|cron|migrations|tests|\.git)(/|$) { return 404; }
+location ~ \.(sql|md|log)$ { return 404; }
+location /api/ { try_files $uri /api/index.php?$query_string; }
 ```
 
-## API Usage
+## Upgrade an existing database
 
-### Authentication
+Back up first. The script can be run more than once.
+
 ```bash
-# Login
-POST /api/auth/login
-{
-    "username": "admin",
-    "password": "password123"
-}
-
-# Get current user
-GET /api/auth/user
+mysqldump -u root -p procurement_platform > backup.sql
 ```
 
-### Vendors
 ```bash
-# Get vendors list
-GET /api/vendors/list?page=1&limit=20&search=supplier
-
-# Get single vendor
-GET /api/vendors/get?id=1
-
-# Create vendor
-POST /api/vendors/create
-{
-    "name": "New Supplier",
-    "contact_person": "John Doe",
-    "email": "john@supplier.com"
-}
-
-# Update vendor
-PUT /api/vendors/update?id=1
-{
-    "name": "Updated Supplier"
-}
-
-# Delete vendor
-DELETE /api/vendors/delete?id=1
+php migrations/migrate.php
 ```
 
-## Configuration
+It adds the new tables, removes passwords from old audit entries, restores missing links, and places all existing stock at the first active location. Use transfers to spread it out.
 
-### Database Settings
-Update `config/database.php` with your database credentials:
-```php
-private $host = 'your_host';
-private $db_name = 'your_database';
-private $username = 'your_username';
-private $password = 'your_password';
+## How it works
+
+**Approvals.** Each active approval rule that covers a requisition's total adds one level, lowest minimum first. The first response at a level decides it. Out of the box the CPO approves everything, and an admin also approves totals above K1,000,000. Nobody can approve their own request, admins included. If a rule's role has nobody else available, admins are asked. Rules are under Admin Panel > Approval rules.
+
+**Budgets.** Final approval commits the amount to this year's budget for the cost centre, then the department, then a general budget. `BUDGET_ENFORCEMENT` can be `warn` (default), `block` or `off`. Cancelling releases the amount. Closing a part-delivered order keeps only what arrived.
+
+**Stock.** Stock is held per location. Every change goes through `moveStock()`, which updates the location, the item total and the history together. An item's stock cannot be typed over; use an adjustment.
+
+**Vendor scores.** Once goods have been received, the figures come from actual deliveries: 60% on-time orders and 40% accepted goods. Until then the figures entered by hand are used.
+
+**Deactivating.** Vendors are deactivated, not deleted. Users can only be deleted if they have no history.
+
+## API
+
+JSON, under `/api`, using the website's session cookie. Send writes as `application/json`.
+
+| Method | Path |
+|---|---|
+| POST | `auth/login`, `auth/logout` |
+| GET | `auth/user` |
+| GET | `vendors/list`, `vendors/get?id=` |
+| POST / PUT / DELETE | `vendors/create`, `vendors/update?id=`, `vendors/delete?id=` |
+| GET | `requisitions/list`, `requisitions/get?id=` |
+| POST / PUT | `requisitions/create`, `requisitions/update?id=`, `requisitions/submit?id=`, `requisitions/cancel?id=` |
+| GET | `approvals/list` |
+| POST | `approvals/approve?id=`, `approvals/reject?id=` |
+| GET | `inventory/list`, `inventory/get?id=`, `analytics/summary` |
+
+Lists take `page` and `limit` (100 at most). `requisitions/update` uses PUT; the other requisition writes use POST.
+
+## Tests
+
+The suite erases and recreates the database it uses, so its name must end in `_test`.
+
+```bash
+DB_USER=root DB_PASS=secret DB_NAME=procurement_test php tests/run.php
 ```
 
-### Application Settings
-Modify `config/config.php` for application-specific settings:
-```php
-define('APP_NAME', 'Your Company Procurement');
-define('APP_URL', 'https://yourdomain.com/procurement');
-define('SESSION_TIMEOUT', 3600); // 1 hour
-```
+## Code layout
 
-## Security Features
-
-- **Password Security**: Bcrypt hashing with salt
-- **SQL Injection Protection**: PDO prepared statements
-- **CSRF Protection**: Token-based validation
-- **Input Sanitization**: HTML entity encoding
-- **Session Security**: Secure session management
-- **Audit Trail**: Complete action logging
-
-## Customization
-
-### Adding New Roles
-1. Insert new role in `roles` table
-2. Update permissions JSON
-3. Modify role checks in PHP files
-
-### Custom Approval Rules
-1. Add rules to `approval_rules` table
-2. Modify approval logic in `requisition.php`
-3. Update approval workflow as needed
-
-### Adding New Fields
-1. Update database schema
-2. Modify relevant PHP files
-3. Update API endpoints
-4. Test thoroughly
-
-## Troubleshooting
-
-### Common Issues
-
-**Database Connection Error**
-- Check database credentials in `config/database.php`
-- Ensure MySQL service is running
-- Verify database exists
-
-**Permission Denied**
-- Check file permissions on `uploads/` directory
-- Ensure web server has read/write access
-
-**Session Issues**
-- Check PHP session configuration
-- Ensure `session_start()` is called
-- Verify session directory permissions
-
-**API Errors**
-- Check authentication headers
-- Verify endpoint URLs
-- Review server error logs
-
-### Debug Mode
-Enable debug mode in `config/config.php`:
-```php
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
-5. Submit a pull request
+| Path | Contents |
+|---|---|
+| `*.php` | Pages |
+| `includes/workflow.php` | Status changes and who may make them |
+| `includes/requisitions.php`, `purchasing.php`, `stock.php`, `budgets.php`, `vendors.php` | Business rules, shared by pages and API |
+| `includes/layout.php` | Menu, page frame and form helpers |
+| `api/`, `cron/`, `migrations/`, `tests/` | API, scheduled jobs, upgrade script, tests |
 
 ## License
 
-This project is open source and available under the MIT License.
-
-## Support
-
-For support and questions:
-- Check the troubleshooting section
-- Review the code comments
-- Create an issue in the repository
-
-## Roadmap
-
-- [ ] Email notifications
-- [ ] PDF generation for POs
-- [ ] Advanced reporting
-- [ ] Mobile app
-- [ ] Integration with accounting systems
-- [ ] Multi-language support
-
----
-
-**Note**: This is a production-ready system with security best practices implemented. Always test thoroughly in a development environment before deploying to production.
-
+MIT

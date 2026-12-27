@@ -169,7 +169,7 @@ if (isLoggedIn()) {
                         <div class="feature-icon">
                             <i class="bi bi-graph-up"></i>
                         </div>
-                        <h5 class="fw-bold">Analytics & Reports</h5>
+                        <h5 class="fw-bold">Analytics &amp; Reports</h5>
                         <p class="text-muted">Comprehensive spending analytics, vendor performance metrics, and budget tracking.</p>
                     </div>
                 </div>
@@ -179,7 +179,7 @@ if (isLoggedIn()) {
                         <div class="feature-icon">
                             <i class="bi bi-shield-check"></i>
                         </div>
-                        <h5 class="fw-bold">Security & Audit</h5>
+                        <h5 class="fw-bold">Security &amp; Audit</h5>
                         <p class="text-muted">Role-based access control, complete audit trails, and secure data handling.</p>
                     </div>
                 </div>
@@ -213,40 +213,37 @@ if (isLoggedIn()) {
                 <div class="col-md-6 col-lg-3">
                     <div class="card feature-card h-100 text-center p-4">
                         <div class="feature-icon">
-                            <i class="bi bi-person-gear"></i>
+                            <i class="bi bi-person"></i>
                         </div>
-                        <h5 class="fw-bold text-primary">Admin</h5>
-                        <p class="text-muted">Full system access, user management, and system configuration.</p>
+                        <h5 class="fw-bold text-info">Requester</h5>
+                        <p class="text-muted">Creates requisitions and follows their progress.</p>
                     </div>
                 </div>
-                
-                <div class="col-md-6 col-lg-3">
-                    <div class="card feature-card h-100 text-center p-4">
-                        <div class="feature-icon">
-                            <i class="bi bi-person-badge"></i>
-                        </div>
-                        <h5 class="fw-bold text-success">Procurement Officer</h5>
-                        <p class="text-muted">Create requisitions, manage vendors, and process purchase orders.</p>
-                    </div>
-                </div>
-                
                 <div class="col-md-6 col-lg-3">
                     <div class="card feature-card h-100 text-center p-4">
                         <div class="feature-icon">
                             <i class="bi bi-person-check"></i>
                         </div>
-                        <h5 class="fw-bold text-warning">Approver</h5>
-                        <p class="text-muted">Review and approve purchase requests based on budget and policies.</p>
+                        <h5 class="fw-bold text-success">Chief Procurement Officer</h5>
+                        <p class="text-muted">Approves requests, places orders, and manages vendors and budgets.</p>
                     </div>
                 </div>
-                
                 <div class="col-md-6 col-lg-3">
                     <div class="card feature-card h-100 text-center p-4">
                         <div class="feature-icon">
-                            <i class="bi bi-person-eye"></i>
+                            <i class="bi bi-boxes"></i>
                         </div>
-                        <h5 class="fw-bold text-info">Viewer</h5>
-                        <p class="text-muted">Read-only access to view reports, analytics, and transaction history.</p>
+                        <h5 class="fw-bold text-warning">Inventory Manager</h5>
+                        <p class="text-muted">Receives, issues, transfers and counts stock.</p>
+                    </div>
+                </div>
+                <div class="col-md-6 col-lg-3">
+                    <div class="card feature-card h-100 text-center p-4">
+                        <div class="feature-icon">
+                            <i class="bi bi-person-gear"></i>
+                        </div>
+                        <h5 class="fw-bold text-primary">Admin</h5>
+                        <p class="text-muted">Full access, including users, roles and approval rules.</p>
                     </div>
                 </div>
             </div>
@@ -272,7 +269,7 @@ if (isLoggedIn()) {
                             <i class="bi bi-clock"></i>
                         </div>
                         <h5 class="fw-bold">Save Time</h5>
-                        <p class="text-muted">Reduce approval times by up to 70% with automated workflows and digital processes.</p>
+                        <p class="text-muted">Submit, approve and order in one place, with notifications at each step.</p>
                     </div>
                 </div>
                 
